@@ -1,0 +1,1759 @@
+--==================================================
+-- OBITO SPECIAL MODES
+-- FLAG + LIGHTNING + 9 SKY / WEATHER MODES
+-- DARK | RED MOON | GOLDEN PEACE | RAINBOW | AURORA | GALAXY | SUNSET | SNOWFALL | NEON NIGHT
+-- (client side only: you see the sky, other players do not)
+--==================================================
+
+local Players = game:GetService("Players")
+local Lighting = game:GetService("Lighting")
+local UIS = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local Debris = game:GetService("Debris")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+--==================================================
+-- SETTINGS
+--==================================================
+
+local PURPLE = Color3.fromRGB(190,50,255)
+local GOLD = Color3.fromRGB(255,190,35)
+local RED = Color3.fromRGB(255,35,35)
+
+local THUNDER_ID = "rbxassetid://130457325001606"
+local RED_MOON_SOUND_ID = "rbxassetid://1844701455"
+local PEACE_SOUND_ID = "rbxassetid://1847702709"
+
+local SMOKE = "rbxasset://textures/particles/smoke_main.dds"
+local SPARK = "rbxasset://textures/particles/sparkles_main.dds"
+
+local lightningOn = false
+local flagOn = false
+local flagName = nil
+local activeKey = nil
+
+local flagModel
+local lightningSound
+local modeUpdate = nil
+
+--==================================================
+-- CLEAN OLD COPY
+--==================================================
+
+do
+	local old = playerGui:FindFirstChild("OBITO_SPECIAL_MODES")
+	if old then old:Destroy() end
+end
+
+local envFolder = workspace:FindFirstChild("OBITO_ENV")
+if envFolder then envFolder:Destroy() end
+envFolder = Instance.new("Folder")
+envFolder.Name = "OBITO_ENV"
+envFolder.Parent = workspace
+
+for _,v in ipairs(Lighting:GetChildren()) do
+	if v.Name:sub(1,6) == "OBITO_" then v:Destroy() end
+end
+
+--==================================================
+-- SAVE ORIGINAL LIGHTING
+--==================================================
+
+local Original = {
+	ClockTime = Lighting.ClockTime,
+	Brightness = Lighting.Brightness,
+	Ambient = Lighting.Ambient,
+	OutdoorAmbient = Lighting.OutdoorAmbient,
+	FogStart = Lighting.FogStart,
+	FogEnd = Lighting.FogEnd,
+	FogColor = Lighting.FogColor,
+	ExposureCompensation = Lighting.ExposureCompensation,
+}
+
+local stashed = {}   -- game's own Sky / Atmosphere, put back when a mode stops
+local tracked = {}   -- objects a mode created on the character / PlayerGui
+
+--==================================================
+-- SMALL HELPERS
+--==================================================
+
+local function mk(class, props, parent)
+	local o = Instance.new(class)
+	for k,v in pairs(props) do o[k] = v end
+	if parent then o.Parent = parent end
+	return o
+end
+
+local function track(inst)
+	tracked[#tracked + 1] = inst
+	return inst
+end
+
+local function setLight(t)
+	for k,v in pairs(t) do Lighting[k] = v end
+end
+
+local function stashSkyAtmos()
+	for _,v in ipairs(Lighting:GetChildren()) do
+		if (v:IsA("Sky") or v:IsA("Atmosphere")) and v.Name:sub(1,6) ~= "OBITO_" then
+			stashed[#stashed + 1] = v
+			v.Parent = nil
+		end
+	end
+end
+
+local function getRoot()
+	local char = player.Character
+	return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+local function camPos()
+	local cam = workspace.CurrentCamera
+	return cam and cam.CFrame.Position or Vector3.new(0,0,0)
+end
+
+local function circle(parent, sx, sy, color, transp, ax, ay)
+	local f = mk("Frame", {
+		BackgroundColor3 = color,
+		BackgroundTransparency = transp,
+		BorderSizePixel = 0,
+		AnchorPoint = Vector2.new(.5,.5),
+		Position = UDim2.fromScale(ax or .5, ay or .5),
+		Size = UDim2.fromScale(sx, sy),
+	}, parent)
+	mk("UICorner", { CornerRadius = UDim.new(1,0) }, f)
+	return f
+end
+
+local function emitterPart(name, size)
+	return mk("Part", {
+		Name = name,
+		Anchored = true,
+		CanCollide = false,
+		CanTouch = false,
+		CanQuery = false,
+		Transparency = 1,
+		Size = size,
+	}, envFolder)
+end
+
+local function fade(maxValue)
+	return NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1),
+		NumberSequenceKeypoint.new(.2, maxValue),
+		NumberSequenceKeypoint.new(.8, maxValue),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+end
+
+local function bubble(a, b)
+	return NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0),
+		NumberSequenceKeypoint.new(.5, a, b or 0),
+		NumberSequenceKeypoint.new(1, 0),
+	})
+end
+
+local function highlightChar(fill, fillT, outline, outT)
+	local char = player.Character
+	if not char then return nil end
+	local h = mk("Highlight", {
+		Name = "OBITO_GLOW",
+		Adornee = char,
+		FillColor = fill,
+		FillTransparency = fillT,
+		OutlineColor = outline,
+		OutlineTransparency = outT,
+		DepthMode = Enum.HighlightDepthMode.Occluded,
+	}, char)
+	return track(h)
+end
+
+--==================================================
+-- STOP ANY MODE / RESTORE THE GAME'S OWN SKY
+--==================================================
+
+local function stopMode()
+	modeUpdate = nil
+
+	for _,i in ipairs(tracked) do
+		pcall(function() i:Destroy() end)
+	end
+	tracked = {}
+
+	envFolder:ClearAllChildren()
+
+	for _,v in ipairs(Lighting:GetChildren()) do
+		if v.Name:sub(1,6) == "OBITO_" and v.Name ~= "OBITO_LIGHTNING_FLASH" then
+			v:Destroy()
+		end
+	end
+
+	for _,v in ipairs(stashed) do
+		pcall(function() v.Parent = Lighting end)
+	end
+	stashed = {}
+
+	setLight(Original)
+end
+
+--==================================================
+-- GUI
+--==================================================
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "OBITO_SPECIAL_MODES"
+gui.ResetOnSpawn = false
+gui.Parent = playerGui
+
+local main = Instance.new("Frame")
+main.Size = UDim2.fromOffset(300,335)
+main.Position = UDim2.new(.5,-150,.5,-167)
+main.BackgroundColor3 = Color3.fromRGB(9,4,14)
+main.BorderSizePixel = 0
+main.Parent = gui
+
+local mc = Instance.new("UICorner")
+mc.CornerRadius = UDim.new(0,15)
+mc.Parent = main
+
+local ms = Instance.new("UIStroke")
+ms.Color = PURPLE
+ms.Thickness = 2
+ms.Parent = main
+
+--==================================================
+-- DRAG (one shared listener, tap-vs-drag guard)
+--==================================================
+
+local activeDrag = nil
+
+local function draggable(object, handle, onTap)
+
+	handle.InputBegan:Connect(function(input)
+
+		if input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch then
+
+			activeDrag = {
+				input = input,
+				object = object,
+				start = input.Position,
+				pos = object.Position,
+				moved = false,
+				onTap = onTap,
+			}
+		end
+	end)
+end
+
+UIS.InputChanged:Connect(function(input)
+
+	local d = activeDrag
+	if not d then return end
+
+	if input.UserInputType == Enum.UserInputType.MouseMovement
+	or input.UserInputType == Enum.UserInputType.Touch then
+
+		local delta = input.Position - d.start
+
+		if not d.moved and delta.Magnitude > 8 then
+			d.moved = true
+		end
+
+		if d.moved then
+			d.object.Position = UDim2.new(
+				d.pos.X.Scale,
+				d.pos.X.Offset + delta.X,
+				d.pos.Y.Scale,
+				d.pos.Y.Offset + delta.Y
+			)
+		end
+	end
+end)
+
+UIS.InputEnded:Connect(function(input)
+
+	local d = activeDrag
+	if not d then return end
+
+	if input.UserInputType == Enum.UserInputType.MouseButton1
+	or input.UserInputType == Enum.UserInputType.Touch then
+
+		activeDrag = nil
+
+		if not d.moved and d.onTap then
+			d.onTap()
+		end
+	end
+end)
+
+--==================================================
+-- HEADER
+--==================================================
+
+local header = Instance.new("TextLabel")
+header.Size = UDim2.new(1,-16,0,48)
+header.Position = UDim2.fromOffset(8,3)
+header.BackgroundTransparency = 1
+header.Text = "OBITO • SPECIAL MODES"
+header.TextColor3 = PURPLE
+header.TextSize = 17
+header.Font = Enum.Font.GothamBlack
+header.Parent = main
+
+draggable(main, header)
+
+--==================================================
+-- BUTTON LIST (scrolls, so any number of modes fit)
+--==================================================
+
+local list = Instance.new("ScrollingFrame")
+list.Position = UDim2.fromOffset(8,54)
+list.Size = UDim2.new(1,-16,1,-62)
+list.BackgroundTransparency = 1
+list.BorderSizePixel = 0
+list.ScrollBarThickness = 4
+list.ScrollBarImageColor3 = PURPLE
+list.CanvasSize = UDim2.new(0,0,0,0)
+list.AutomaticCanvasSize = Enum.AutomaticSize.Y
+list.Parent = main
+
+local listLayout = Instance.new("UIListLayout")
+listLayout.Padding = UDim.new(0,7)
+listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+listLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+listLayout.Parent = list
+
+local listPad = Instance.new("UIPadding")
+listPad.PaddingTop = UDim.new(0,3)
+listPad.PaddingBottom = UDim.new(0,6)
+listPad.PaddingRight = UDim.new(0,6)
+listPad.Parent = list
+
+local buttonOrder = 0
+
+local function button(text)
+
+	buttonOrder += 1
+
+	local b = Instance.new("TextButton")
+
+	b.Size = UDim2.new(1,-4,0,44)
+	b.LayoutOrder = buttonOrder
+	b.BackgroundColor3 = Color3.fromRGB(27,9,38)
+	b.BorderSizePixel = 0
+
+	b.Text = text
+	b.TextColor3 = Color3.fromRGB(245,235,255)
+	b.TextSize = 13
+	b.Font = Enum.Font.GothamBold
+	b.AutoButtonColor = false
+	b.Parent = list
+
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0,11)
+	c.Parent = b
+
+	local s = Instance.new("UIStroke")
+	s.Color = Color3.fromRGB(110,20,160)
+	s.Thickness = 1.2
+	s.Parent = b
+
+	return b
+end
+
+local flagButton = button("🏴 CUSTOM FLAG [OFF]")
+local darkButton = button("🌑 DARK WEATHER [OFF]")
+local lightningButton = button("⚡ LIGHTNING [OFF]")
+local moonButton = button("🌕 RED MOON [OFF]")
+local peaceButton = button("☮️ GOLDEN PEACE [OFF]")
+local rainbowButton = button("🌈 RAINBOW [OFF]")
+local auroraButton = button("🌌 AURORA [OFF]")
+local galaxyButton = button("🌠 GALAXY [OFF]")
+local sunsetButton = button("🌅 SUNSET [OFF]")
+local snowButton = button("❄️ SNOWFALL [OFF]")
+local neonButton = button("🌃 NEON NIGHT [OFF]")
+
+--==================================================
+-- FLOAT BUTTON (a little lower than before, draggable)
+--==================================================
+
+local side = Instance.new("TextButton")
+side.Size = UDim2.fromOffset(52,52)
+side.Position = UDim2.new(0,12,.5,34)
+side.BackgroundColor3 = Color3.fromRGB(20,5,30)
+side.BorderSizePixel = 0
+side.Text = "A"
+side.TextColor3 = PURPLE
+side.TextSize = 24
+side.Font = Enum.Font.GothamBlack
+side.Parent = gui
+
+local sc = Instance.new("UICorner")
+sc.CornerRadius = UDim.new(1,0)
+sc.Parent = side
+
+local ss = Instance.new("UIStroke")
+ss.Color = PURPLE
+ss.Thickness = 2
+ss.Parent = side
+
+draggable(side, side, function()
+	main.Visible = not main.Visible
+end)
+
+--==================================================
+-- FLAG POPUP
+--==================================================
+
+local popup = Instance.new("Frame")
+popup.Size = UDim2.fromOffset(280,190)
+popup.Position = UDim2.new(.5,-140,.5,-95)
+popup.BackgroundColor3 = Color3.fromRGB(10,4,15)
+popup.BorderSizePixel = 0
+popup.Visible = false
+popup.ZIndex = 20
+popup.Parent = gui
+
+local pc = Instance.new("UICorner")
+pc.CornerRadius = UDim.new(0,15)
+pc.Parent = popup
+
+local ps = Instance.new("UIStroke")
+ps.Color = PURPLE
+ps.Thickness = 2
+ps.Parent = popup
+
+draggable(popup, popup)
+
+local popupTitle = Instance.new("TextLabel")
+popupTitle.Size = UDim2.new(1,-20,0,40)
+popupTitle.Position = UDim2.fromOffset(10,8)
+popupTitle.BackgroundTransparency = 1
+popupTitle.Text = "APNA NAME DALE 😝"
+popupTitle.TextColor3 = PURPLE
+popupTitle.TextSize = 17
+popupTitle.Font = Enum.Font.GothamBlack
+popupTitle.ZIndex = 21
+popupTitle.Parent = popup
+
+local flagBox = Instance.new("TextBox")
+flagBox.Size = UDim2.new(1,-30,0,45)
+flagBox.Position = UDim2.fromOffset(15,55)
+flagBox.BackgroundColor3 = Color3.fromRGB(25,8,35)
+flagBox.BorderSizePixel = 0
+flagBox.PlaceholderText = "ENTER YOUR NAME..."
+flagBox.Text = ""
+flagBox.TextColor3 = GOLD
+flagBox.TextSize = 15
+flagBox.Font = Enum.Font.GothamBold
+flagBox.ClearTextOnFocus = false
+flagBox.ZIndex = 21
+flagBox.Parent = popup
+
+local fbc = Instance.new("UICorner")
+fbc.CornerRadius = UDim.new(0,10)
+fbc.Parent = flagBox
+
+local enterFlag = Instance.new("TextButton")
+enterFlag.Size = UDim2.new(1,-30,0,45)
+enterFlag.Position = UDim2.fromOffset(15,112)
+enterFlag.BackgroundColor3 = Color3.fromRGB(55,10,75)
+enterFlag.BorderSizePixel = 0
+enterFlag.Text = "ENTER ✨"
+enterFlag.TextColor3 = Color3.new(1,1,1)
+enterFlag.TextSize = 14
+enterFlag.Font = Enum.Font.GothamBlack
+enterFlag.ZIndex = 21
+enterFlag.Parent = popup
+
+local efc = Instance.new("UICorner")
+efc.CornerRadius = UDim.new(0,10)
+efc.Parent = enterFlag
+
+--==================================================
+-- FLAG
+--==================================================
+
+local flagWave
+
+local function removeFlag()
+
+	if flagWave then
+		flagWave:Disconnect()
+		flagWave = nil
+	end
+
+	if flagModel then
+		flagModel:Destroy()
+		flagModel = nil
+	end
+end
+
+local function createFlag(name)
+
+	removeFlag()
+
+	local char = player.Character
+	if not char then return end
+
+	local root = char:FindFirstChild("HumanoidRootPart")
+	if not root then return end
+
+	flagModel = Instance.new("Model")
+	flagModel.Name = "OBITO_CUSTOM_FLAG"
+	flagModel.Parent = char
+
+	local function solid(size, color, material, shape)
+		local p = Instance.new("Part")
+		p.Size = size
+		p.Color = color
+		p.Material = material
+		if shape then p.Shape = shape end
+		p.CanCollide = false
+		p.CanTouch = false
+		p.CanQuery = false
+		p.Massless = true
+		p.CastShadow = true
+		p.Parent = flagModel
+		return p
+	end
+
+	local function weld(a, b, c0)
+		local w = Instance.new("Weld")
+		w.Part0 = a
+		w.Part1 = b
+		w.C0 = c0
+		w.Parent = b
+		return w
+	end
+
+	local POLE_H = 10
+	local polePos = CFrame.new(0, 4.6, 2.6)
+
+	-- hub = invisible anchor point at the pole base, everything hangs from it
+	local hub = solid(Vector3.new(.2,.2,.2), Color3.new(), Enum.Material.SmoothPlastic)
+	hub.Transparency = 1
+	weld(root, hub, polePos)
+
+	-- round metal pole (cylinder axis is local X, so rotate it upright)
+	local pole = solid(Vector3.new(POLE_H, .28, .28), Color3.fromRGB(95,98,108), Enum.Material.Metal, Enum.PartType.Cylinder)
+	weld(hub, pole, CFrame.new(0, POLE_H/2 - 1, 0) * CFrame.Angles(0, 0, math.rad(90)))
+
+	-- gold ball on top + base ring
+	local ball = solid(Vector3.new(.7,.7,.7), GOLD, Enum.Material.Metal, Enum.PartType.Ball)
+	weld(hub, ball, CFrame.new(0, POLE_H - 1 + .25, 0))
+
+	local base = solid(Vector3.new(.35, .6, .6), GOLD, Enum.Material.Metal, Enum.PartType.Cylinder)
+	weld(hub, base, CFrame.new(0, -.7, 0) * CFrame.Angles(0, 0, math.rad(90)))
+
+	-- cloth: thin strips welded to the pole, waved every frame
+	local N = 18
+	local W, H = 7.2, 4.2
+	local sw = W / N
+	local TOP = POLE_H - 1.7 - H / 2   -- cloth centre height above hub
+
+	local segs = {}
+
+	for i = 1, N do
+
+		local seg = solid(Vector3.new(sw + .04, H, .08), Color3.fromRGB(6,6,9), Enum.Material.Fabric)
+
+		local w = weld(hub, seg, CFrame.new(.2 + (i - .5) * sw, TOP, 0))
+
+		for _,face in ipairs({ Enum.NormalId.Front, Enum.NormalId.Back }) do
+
+			local sg = Instance.new("SurfaceGui")
+			sg.Face = face
+			sg.LightInfluence = 1
+			sg.SizingMode = Enum.SurfaceGuiSizingMode.FixedSize
+			sg.CanvasSize = Vector2.new(60, 300)
+			sg.Parent = seg
+
+			local clip = Instance.new("Frame")
+			clip.Size = UDim2.fromScale(1,1)
+			clip.BackgroundTransparency = 1
+			clip.ClipsDescendants = true
+			clip.Parent = sg
+
+			-- Front face reads +X as screen-left, Back reads +X as screen-right
+			local offset = (face == Enum.NormalId.Front) and -(N - i) or -(i - 1)
+
+			local text = Instance.new("TextLabel")
+			text.Size = UDim2.fromScale(N, .62)
+			text.Position = UDim2.fromScale(offset, .19)
+			text.BackgroundTransparency = 1
+			text.Text = name
+			text.TextColor3 = GOLD
+			text.TextStrokeColor3 = Color3.new(0,0,0)
+			text.TextStrokeTransparency = .2
+			text.TextScaled = true
+			text.Font = Enum.Font.GothamBlack
+			text.Parent = clip
+
+			for _,y in ipairs({ 0, .94 }) do
+				local bar = Instance.new("Frame")
+				bar.Size = UDim2.fromScale(1,.06)
+				bar.Position = UDim2.fromScale(0,y)
+				bar.BackgroundColor3 = GOLD
+				bar.BorderSizePixel = 0
+				bar.Parent = clip
+			end
+		end
+
+		segs[i] = w
+	end
+
+	-- the wind: stronger at the free end, stronger while running
+	flagWave = RunService.RenderStepped:Connect(function()
+
+		if not root.Parent then return end
+
+		local t = os.clock()
+		local speed = math.min(root.AssemblyLinearVelocity.Magnitude, 40)
+		local amp = .35 + speed * .028
+
+		local prevZ, prevX = 0, .2
+
+		for i = 1, N do
+
+			local f = i / N
+			local x = .2 + (i - .5) * sw
+			local z = amp * f * math.sin(t * 3.2 - i * .55)
+				+ .12 * f * math.sin(t * 7.1 - i * .9)
+			local y = -.05 * f * f * H + .06 * f * math.sin(t * 2.3 - i * .4)
+
+			local dz = z - prevZ
+			local ang = -math.atan2(dz, sw)
+
+			prevZ = z
+
+			segs[i].C0 = CFrame.new(x, TOP + y, z) * CFrame.Angles(0, ang, 0)
+		end
+	end)
+end
+
+
+flagButton.Activated:Connect(function()
+
+	if flagOn then
+
+		flagOn = false
+		flagName = nil
+		removeFlag()
+		flagButton.Text = "🏴 CUSTOM FLAG [OFF]"
+
+	else
+
+		popup.Visible = true
+		flagBox.Text = ""
+		flagBox:CaptureFocus()
+	end
+end)
+
+enterFlag.Activated:Connect(function()
+
+	local name = flagBox.Text
+
+	if name:gsub("%s+","") == "" then
+		return
+	end
+
+	flagOn = true
+	flagName = name
+	createFlag(name)
+
+	flagButton.Text = "🏴 CUSTOM FLAG [ON]"
+	popup.Visible = false
+end)
+
+--==================================================
+-- LIGHTNING (works together with any mode)
+--==================================================
+
+local function createLightningSound()
+
+	if lightningSound then
+		lightningSound:Destroy()
+	end
+
+	local char = player.Character
+	if not char then return end
+
+	local root = char:FindFirstChild("HumanoidRootPart")
+	if not root then return end
+
+	lightningSound = Instance.new("Sound")
+	lightningSound.Name = "OBITO_THUNDER"
+	lightningSound.SoundId = THUNDER_ID
+	lightningSound.Volume = .65
+	lightningSound.RollOffMaxDistance = 150
+	lightningSound.Parent = root
+end
+
+local function lightningStrike()
+
+	if not lightningOn then
+		return
+	end
+
+	local char = player.Character
+	if not char then return end
+
+	local root = char:FindFirstChild("HumanoidRootPart")
+	if not root then return end
+
+	local flash = Instance.new("ColorCorrectionEffect")
+	flash.Name = "OBITO_LIGHTNING_FLASH"
+	flash.Brightness = 1.4
+	flash.Contrast = .25
+	flash.TintColor = Color3.fromRGB(225,235,255)
+	flash.Parent = Lighting
+
+	Debris:AddItem(flash,.12)
+
+	local bolt = Instance.new("Part")
+	bolt.Anchored = true
+	bolt.CanCollide = false
+	bolt.CanTouch = false
+	bolt.CanQuery = false
+	bolt.Material = Enum.Material.Neon
+	bolt.Color = Color3.fromRGB(230,240,255)
+	bolt.Size = Vector3.new(.22,22,.22)
+	bolt.CFrame = CFrame.new(root.Position + Vector3.new(0,11,0))
+	bolt.Parent = workspace
+
+	local light = Instance.new("PointLight")
+	light.Color = Color3.fromRGB(220,235,255)
+	light.Brightness = 45
+	light.Range = 55
+	light.Parent = bolt
+
+	Debris:AddItem(bolt,.14)
+
+	if not lightningSound then
+		createLightningSound()
+	end
+
+	if lightningSound then
+		lightningSound:Stop()
+		lightningSound.TimePosition = 0
+		lightningSound:Play()
+	end
+end
+
+lightningButton.Activated:Connect(function()
+
+	lightningOn = not lightningOn
+
+	if lightningOn then
+
+		lightningButton.Text = "⚡ LIGHTNING [ON]"
+		createLightningSound()
+
+		task.spawn(function()
+
+			while lightningOn do
+
+				lightningStrike()
+
+				task.wait(2)
+			end
+		end)
+
+	else
+
+		lightningButton.Text = "⚡ LIGHTNING [OFF]"
+
+		if lightningSound then
+			lightningSound:Stop()
+			lightningSound:Destroy()
+			lightningSound = nil
+		end
+	end
+end)
+
+--==================================================
+-- MODES   (each returns an update function, or nil)
+--==================================================
+
+local Modes = {}
+
+local function modeSound(id, volume)
+	local s = mk("Sound", {
+		Name = "OBITO_MODE_SOUND",
+		SoundId = id,
+		Volume = volume,
+		Looped = true,
+	}, playerGui)
+	track(s)
+	s:Play()
+	return s
+end
+
+-- DARK WEATHER (unchanged look) ---------------------------------------------
+
+Modes.dark = function()
+
+	setLight{
+		ClockTime = 0,
+		Brightness = .35,
+		Ambient = Color3.fromRGB(7,7,15),
+		OutdoorAmbient = Color3.fromRGB(10,10,20),
+		FogStart = 8,
+		FogEnd = 155,
+		ExposureCompensation = -.15,
+	}
+
+	mk("Atmosphere", {
+		Name = "OBITO_DARK_ATMOSPHERE",
+		Density = .30, Offset = .05, Haze = 1.8, Glare = 0,
+		Color = Color3.fromRGB(20,20,38),
+		Decay = Color3.fromRGB(3,3,10),
+	}, Lighting)
+
+	mk("ColorCorrectionEffect", {
+		Name = "OBITO_DARK_GLOW",
+		Brightness = -.04, Contrast = .12, Saturation = -.05,
+		TintColor = Color3.fromRGB(185,195,225),
+	}, Lighting)
+end
+
+-- RED MOON (big glowing moon, craters, drifting clouds, embers) ---------------
+
+Modes.moon = function()
+
+	stashSkyAtmos()
+
+	setLight{
+		ClockTime = 0,
+		Brightness = .4,
+		Ambient = Color3.fromRGB(35,4,7),
+		OutdoorAmbient = Color3.fromRGB(55,7,10),
+		FogStart = 10,
+		FogEnd = 260,
+		FogColor = Color3.fromRGB(60,8,12),
+	}
+
+	mk("Sky", { Name = "OBITO_RED_SKY", StarCount = 1800, CelestialBodiesShown = false }, Lighting)
+
+	mk("Atmosphere", {
+		Name = "OBITO_RED_ATMOSPHERE",
+		Density = .23, Offset = 0, Haze = 1.2, Glare = .15,
+		Color = Color3.fromRGB(170,25,25),
+		Decay = Color3.fromRGB(45,3,6),
+	}, Lighting)
+
+	mk("ColorCorrectionEffect", {
+		Name = "OBITO_RED_GLOW",
+		TintColor = Color3.fromRGB(255,170,170),
+		Brightness = -.03, Contrast = .1, Saturation = .05,
+	}, Lighting)
+
+	mk("BloomEffect", { Name = "OBITO_RED_BLOOM", Intensity = .35, Size = 28, Threshold = .9 }, Lighting)
+
+	local anchor = emitterPart("OBITO_RED_MOON", Vector3.new(1,1,1))
+
+	local bb = mk("BillboardGui", {
+		Size = UDim2.new(70,0,70,0),
+		AlwaysOnTop = false,
+		LightInfluence = 0,
+		ResetOnSpawn = false,
+		Adornee = anchor,
+	}, anchor)
+
+	local halos = {}
+	for i,v in ipairs({ {1.0,.93}, {.78,.88}, {.62,.80} }) do
+		halos[i] = { f = circle(bb, v[1], v[1], Color3.fromRGB(255,30,25), v[2]), base = v[2] }
+	end
+
+	local disc = circle(bb, .46, .46, Color3.new(1,1,1), 0)
+	disc.ClipsDescendants = true
+	mk("UIGradient", {
+		Color = ColorSequence.new(Color3.fromRGB(255,125,85), Color3.fromRGB(135,12,18)),
+		Rotation = 50,
+	}, disc)
+	mk("UIStroke", { Color = Color3.fromRGB(255,150,110), Thickness = 2, Transparency = .35 }, disc)
+
+	for _,c in ipairs({
+		{.30,.35,.16}, {.62,.28,.10}, {.56,.64,.20},
+		{.25,.68,.08}, {.78,.52,.07}, {.43,.16,.06},
+	}) do
+		circle(disc, c[3], c[3], Color3.fromRGB(95,6,10), .55, c[1], c[2])
+	end
+
+	local clouds = {}
+	for i,y in ipairs({ .36, .62 }) do
+		local cl = mk("Frame", {
+			BackgroundColor3 = Color3.fromRGB(70,4,8),
+			BackgroundTransparency = .55,
+			BorderSizePixel = 0,
+			AnchorPoint = Vector2.new(.5,.5),
+			Position = UDim2.fromScale(.5, y),
+			Size = UDim2.fromScale(.55, .08),
+		}, disc)
+		mk("UICorner", { CornerRadius = UDim.new(1,0) }, cl)
+		clouds[i] = { f = cl, y = y, phase = i * 2.1 }
+	end
+
+	-- drifting embers around the player
+	local embers = emitterPart("OBITO_EMBERS", Vector3.new(90,1,90))
+	mk("ParticleEmitter", {
+		Texture = SPARK,
+		Rate = 22,
+		Lifetime = NumberRange.new(5,8),
+		Speed = NumberRange.new(1,3),
+		Acceleration = Vector3.new(0,1.5,0),
+		SpreadAngle = Vector2.new(35,35),
+		EmissionDirection = Enum.NormalId.Top,
+		LightEmission = 1,
+		LightInfluence = 0,
+		Size = bubble(.35, .15),
+		Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 1),
+			NumberSequenceKeypoint.new(.15, .1),
+			NumberSequenceKeypoint.new(.8, .3),
+			NumberSequenceKeypoint.new(1, 1),
+		}),
+		Color = ColorSequence.new(Color3.fromRGB(255,70,40), Color3.fromRGB(255,170,70)),
+	}, embers)
+
+	modeSound(RED_MOON_SOUND_ID, .3)
+
+	local dir = Vector3.new(.35,.38,-.86).Unit
+
+	return function(dt, t)
+		local cp = camPos()
+		anchor.Position = cp + dir * 520
+
+		for i,h in ipairs(halos) do
+			h.f.BackgroundTransparency = h.base + .035 * math.sin(t * 1.1 + i)
+		end
+
+		for _,c in ipairs(clouds) do
+			c.f.Position = UDim2.fromScale(.5 + .12 * math.sin(t * .15 + c.phase), c.y)
+		end
+
+		local root = getRoot()
+		if root then
+			embers.Position = root.Position + Vector3.new(0,-2,0)
+		end
+	end
+end
+
+-- GOLDEN PEACE (sunrise glow, sun rays, falling light, halo) -----------------
+
+Modes.peace = function()
+
+	stashSkyAtmos()
+
+	setLight{
+		ClockTime = 10.5,
+		Brightness = 2.6,
+		Ambient = Color3.fromRGB(200,180,130),
+		OutdoorAmbient = Color3.fromRGB(235,210,160),
+		FogStart = 40,
+		FogEnd = 900,
+		FogColor = Color3.fromRGB(255,235,190),
+		ExposureCompensation = .05,
+	}
+
+	mk("Sky", { Name = "OBITO_PEACE_SKY", StarCount = 0, CelestialBodiesShown = true }, Lighting)
+
+	mk("Atmosphere", {
+		Name = "OBITO_PEACE_ATMOSPHERE",
+		Density = .2, Offset = .2, Haze = .5, Glare = .35,
+		Color = Color3.fromRGB(255,232,175),
+		Decay = Color3.fromRGB(255,200,110),
+	}, Lighting)
+
+	mk("BloomEffect", { Name = "OBITO_PEACE_BLOOM", Intensity = .32, Size = 30, Threshold = .95 }, Lighting)
+	mk("SunRaysEffect", { Name = "OBITO_PEACE_RAYS", Intensity = .22, Spread = .85 }, Lighting)
+	mk("ColorCorrectionEffect", {
+		Name = "OBITO_GOLDEN_SCREEN",
+		TintColor = Color3.fromRGB(255,243,210),
+		Brightness = .04, Contrast = .03, Saturation = .1,
+	}, Lighting)
+
+	-- gold sparkles falling slowly over the player
+	local field = emitterPart("OBITO_PEACE_FIELD", Vector3.new(90,1,90))
+
+	mk("ParticleEmitter", {
+		Texture = SPARK,
+		Rate = 34,
+		Lifetime = NumberRange.new(9,14),
+		Speed = NumberRange.new(.5,1.5),
+		Acceleration = Vector3.new(.6,-1.3,.4),
+		SpreadAngle = Vector2.new(180,180),
+		RotSpeed = NumberRange.new(-40,40),
+		LightEmission = 1,
+		LightInfluence = 0,
+		Size = bubble(.35, .15),
+		Transparency = fade(.1),
+		Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(255,220,80)),
+			ColorSequenceKeypoint.new(.5, Color3.fromRGB(255,245,175)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(255,190,50)),
+		}),
+	}, field)
+
+	-- big soft light orbs
+	mk("ParticleEmitter", {
+		Texture = SMOKE,
+		Rate = 3,
+		Lifetime = NumberRange.new(10,14),
+		Speed = NumberRange.new(.3,1),
+		Acceleration = Vector3.new(0,.4,0),
+		SpreadAngle = Vector2.new(180,180),
+		LightEmission = 1,
+		LightInfluence = 0,
+		Size = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 2),
+			NumberSequenceKeypoint.new(1, 6),
+		}),
+		Transparency = fade(.86),
+		Color = ColorSequence.new(Color3.fromRGB(255,228,150), Color3.fromRGB(255,205,110)),
+	}, field)
+
+	-- soft golden glow around the character + halo above the head
+	local glow = highlightChar(Color3.fromRGB(255,214,90), .88, Color3.fromRGB(255,228,130), .55)
+
+	local char = player.Character
+	local head = char and char:FindFirstChild("Head")
+	if head then
+		local bb = track(mk("BillboardGui", {
+			Name = "OBITO_HALO",
+			Size = UDim2.fromOffset(78,30),
+			StudsOffset = Vector3.new(0,2,0),
+			AlwaysOnTop = true,
+			LightInfluence = 0,
+			Adornee = head,
+		}, head))
+
+		local outer = mk("Frame", {
+			BackgroundTransparency = 1,
+			AnchorPoint = Vector2.new(.5,.5),
+			Position = UDim2.fromScale(.5,.5),
+			Size = UDim2.fromScale(.92,.5),
+		}, bb)
+		mk("UICorner", { CornerRadius = UDim.new(1,0) }, outer)
+		mk("UIStroke", { Color = Color3.fromRGB(255,215,80), Thickness = 4, Transparency = .05 }, outer)
+
+		local aura = mk("Frame", {
+			BackgroundTransparency = 1,
+			AnchorPoint = Vector2.new(.5,.5),
+			Position = UDim2.fromScale(.5,.5),
+			Size = UDim2.fromScale(1,.64),
+		}, bb)
+		mk("UICorner", { CornerRadius = UDim.new(1,0) }, aura)
+		mk("UIStroke", { Color = Color3.fromRGB(255,240,170), Thickness = 8, Transparency = .78 }, aura)
+	end
+
+	modeSound(PEACE_SOUND_ID, .22)
+
+	return function(dt, t)
+		local root = getRoot()
+		if root then
+			field.Position = root.Position + Vector3.new(0,24,0)
+		end
+		if glow then
+			glow.FillTransparency = .86 + .04 * math.sin(t * 1.4)
+		end
+	end
+end
+
+-- RAINBOW (huge rainbow arc + colour-cycling sky) ----------------------------
+
+local RAINBOW = {
+	Color3.fromRGB(255,40,40), Color3.fromRGB(255,140,30), Color3.fromRGB(255,235,40),
+	Color3.fromRGB(60,220,80), Color3.fromRGB(50,170,255), Color3.fromRGB(80,80,255),
+	Color3.fromRGB(180,80,255),
+}
+
+Modes.rainbow = function()
+
+	stashSkyAtmos()
+
+	setLight{
+		ClockTime = 14,
+		Brightness = 2.6,
+		Ambient = Color3.fromRGB(175,175,200),
+		OutdoorAmbient = Color3.fromRGB(190,190,215),
+		FogStart = 200,
+		FogEnd = 5000,
+		ExposureCompensation = .1,
+	}
+
+	mk("Sky", { Name = "OBITO_RAINBOW_SKY", StarCount = 0, CelestialBodiesShown = true }, Lighting)
+
+	local atmos = mk("Atmosphere", {
+		Name = "OBITO_RAINBOW_ATMOSPHERE",
+		Density = .25, Offset = .25, Haze = .8, Glare = .3,
+		Color = Color3.fromRGB(255,200,230),
+		Decay = Color3.fromRGB(200,160,255),
+	}, Lighting)
+
+	local tint = mk("ColorCorrectionEffect", {
+		Name = "OBITO_RAINBOW_TINT",
+		TintColor = Color3.fromRGB(255,235,245),
+		Saturation = .25, Contrast = .05, Brightness = .02,
+	}, Lighting)
+
+	mk("BloomEffect", { Name = "OBITO_RAINBOW_BLOOM", Intensity = .3, Size = 26, Threshold = .95 }, Lighting)
+
+	local arc = emitterPart("OBITO_RAINBOW_ARC", Vector3.new(820,430,1))
+	local sg = mk("SurfaceGui", {
+		Face = Enum.NormalId.Front,
+		SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud,
+		PixelsPerStud = 1,
+		LightInfluence = 0,
+		Brightness = 1.4,
+		AlwaysOnTop = false,
+	}, arc)
+	local box = mk("Frame", {
+		BackgroundTransparency = 1,
+		Size = UDim2.fromScale(1,1),
+		ClipsDescendants = true,
+	}, sg)
+
+	for i,col in ipairs(RAINBOW) do
+		local d = 640 - (i - 1) * 36
+		local ring = mk("Frame", {
+			BackgroundTransparency = 1,
+			AnchorPoint = Vector2.new(.5,.5),
+			Position = UDim2.fromOffset(410,410),
+			Size = UDim2.fromOffset(d,d),
+		}, box)
+		mk("UICorner", { CornerRadius = UDim.new(1,0) }, ring)
+		mk("UIStroke", { Color = col, Thickness = 18, Transparency = .15 }, ring)
+	end
+
+	-- colourful sparkles around the player
+	local field = emitterPart("OBITO_RAINBOW_FIELD", Vector3.new(80,1,80))
+	mk("ParticleEmitter", {
+		Texture = SPARK,
+		Rate = 30,
+		Lifetime = NumberRange.new(6,10),
+		Speed = NumberRange.new(.5,2),
+		Acceleration = Vector3.new(0,-.8,0),
+		SpreadAngle = Vector2.new(180,180),
+		LightEmission = 1,
+		LightInfluence = 0,
+		Size = bubble(.4, .15),
+		Transparency = fade(.1),
+		Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(255,80,120)),
+			ColorSequenceKeypoint.new(.25, Color3.fromRGB(255,220,60)),
+			ColorSequenceKeypoint.new(.5, Color3.fromRGB(80,255,140)),
+			ColorSequenceKeypoint.new(.75, Color3.fromRGB(70,170,255)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(200,90,255)),
+		}),
+	}, field)
+
+	local glow = highlightChar(Color3.fromRGB(255,255,255), .85, Color3.fromRGB(255,255,255), .4)
+
+	local dir = Vector3.new(.55,0,-.83)
+
+	return function(dt, t)
+		local cp = camPos()
+		local pos = cp + Vector3.new(dir.X * 650, 170, dir.Z * 650)
+		arc.CFrame = CFrame.lookAt(pos, Vector3.new(cp.X, pos.Y, cp.Z))
+
+		local h = (t * .05) % 1
+		atmos.Color = Color3.fromHSV(h, .45, 1)
+		atmos.Decay = Color3.fromHSV((h + .12) % 1, .5, 1)
+		tint.TintColor = Color3.fromHSV((h + .5) % 1, .22, 1)
+
+		if glow then
+			local g = Color3.fromHSV((t * .25) % 1, .9, 1)
+			glow.FillColor = g
+			glow.OutlineColor = g
+		end
+
+		local root = getRoot()
+		if root then
+			field.Position = root.Position + Vector3.new(0,20,0)
+		end
+	end
+end
+
+-- AURORA (flowing curtains of light, stars) ----------------------------------
+
+local AURORA_PALETTES = {
+	{ Color3.fromRGB(170,90,255), Color3.fromRGB(60,220,255), Color3.fromRGB(60,255,140) },
+	{ Color3.fromRGB(255,90,200), Color3.fromRGB(80,140,255), Color3.fromRGB(60,255,220) },
+	{ Color3.fromRGB(100,255,160), Color3.fromRGB(60,230,200), Color3.fromRGB(120,120,255) },
+}
+
+Modes.aurora = function()
+
+	stashSkyAtmos()
+
+	setLight{
+		ClockTime = 0,
+		Brightness = .5,
+		Ambient = Color3.fromRGB(18,30,50),
+		OutdoorAmbient = Color3.fromRGB(25,45,70),
+		FogStart = 100,
+		FogEnd = 4000,
+		FogColor = Color3.fromRGB(10,20,35),
+	}
+
+	mk("Sky", { Name = "OBITO_AURORA_SKY", StarCount = 4000, CelestialBodiesShown = false }, Lighting)
+
+	mk("Atmosphere", {
+		Name = "OBITO_AURORA_ATMOSPHERE",
+		Density = .12, Offset = 0, Haze = .6, Glare = 0,
+		Color = Color3.fromRGB(40,80,120),
+		Decay = Color3.fromRGB(10,25,50),
+	}, Lighting)
+
+	mk("ColorCorrectionEffect", {
+		Name = "OBITO_AURORA_TINT",
+		TintColor = Color3.fromRGB(200,240,255),
+		Saturation = .15, Contrast = .08,
+	}, Lighting)
+
+	mk("BloomEffect", { Name = "OBITO_AURORA_BLOOM", Intensity = .45, Size = 30, Threshold = .85 }, Lighting)
+
+	local segments = {}
+	local RIBBONS, SEGS = 3, 9
+
+	for k = 1, RIBBONS do
+		local pal = AURORA_PALETTES[k]
+		for i = 1, SEGS do
+			local part = emitterPart("OBITO_AURORA_SEG", Vector3.new(96,150,.2))
+			local sg = mk("SurfaceGui", {
+				Face = Enum.NormalId.Front,
+				SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud,
+				PixelsPerStud = 1,
+				LightInfluence = 0,
+				Brightness = 3,
+				AlwaysOnTop = false,
+			}, part)
+			local f = mk("Frame", {
+				BackgroundColor3 = Color3.new(1,1,1),
+				BorderSizePixel = 0,
+				Size = UDim2.fromScale(1,1),
+			}, sg)
+			local g = mk("UIGradient", {
+				Rotation = 90,
+				Color = ColorSequence.new({
+					ColorSequenceKeypoint.new(0, pal[1]),
+					ColorSequenceKeypoint.new(.5, pal[2]),
+					ColorSequenceKeypoint.new(1, pal[3]),
+				}),
+				Transparency = NumberSequence.new({
+					NumberSequenceKeypoint.new(0, 1),
+					NumberSequenceKeypoint.new(.3, .72),
+					NumberSequenceKeypoint.new(.85, .35),
+					NumberSequenceKeypoint.new(1, .9),
+				}),
+			}, f)
+			segments[#segments + 1] = { part = part, grad = g, k = k, i = i }
+		end
+	end
+
+	return function(dt, t)
+		local cp = camPos()
+		local span = 1.6
+
+		for _,s in ipairs(segments) do
+			local radius = 450 + 40 * s.k
+			local theta = (s.k - 1) * (math.pi * 2 / RIBBONS) + .5
+				+ (s.i - 1) * (span / (SEGS - 1))
+				+ .15 * math.sin(t * .3 + s.i * .5 + s.k)
+			local y = cp.Y + 170 + s.k * 25 + 40 * math.sin(t * .4 + s.i * .7 + s.k)
+
+			local pos = Vector3.new(cp.X + math.cos(theta) * radius, y, cp.Z + math.sin(theta) * radius)
+			s.part.CFrame = CFrame.lookAt(pos, Vector3.new(cp.X, y, cp.Z))
+				* CFrame.Angles(0, 0, .06 * math.sin(t * .5 + s.i))
+
+			s.grad.Offset = Vector2.new(0, .06 * math.sin(t * .8 + s.i * .6 + s.k))
+		end
+	end
+end
+
+-- GALAXY (stars everywhere, nebula clouds, spiral galaxies, shooting stars) ---
+
+Modes.galaxy = function()
+
+	stashSkyAtmos()
+
+	setLight{
+		ClockTime = 0,
+		Brightness = .5,
+		Ambient = Color3.fromRGB(40,22,70),
+		OutdoorAmbient = Color3.fromRGB(55,32,95),
+		FogStart = 500,
+		FogEnd = 100000,
+		FogColor = Color3.fromRGB(10,5,25),
+	}
+
+	mk("Sky", { Name = "OBITO_GALAXY_SKY", StarCount = 5000, CelestialBodiesShown = false }, Lighting)
+
+	mk("Atmosphere", {
+		Name = "OBITO_GALAXY_ATMOSPHERE",
+		Density = .06, Offset = 0, Haze = .3, Glare = 0,
+		Color = Color3.fromRGB(70,40,140),
+		Decay = Color3.fromRGB(20,8,50),
+	}, Lighting)
+
+	mk("ColorCorrectionEffect", {
+		Name = "OBITO_GALAXY_TINT",
+		TintColor = Color3.fromRGB(225,215,255),
+		Saturation = .25, Contrast = .1,
+	}, Lighting)
+
+	mk("BloomEffect", { Name = "OBITO_GALAXY_BLOOM", Intensity = .5, Size = 32, Threshold = .85 }, Lighting)
+
+	-- a sphere of sky particles that is locked to the camera, like a sky box
+	local dome = emitterPart("OBITO_GALAXY_DOME", Vector3.new(900,900,900))
+
+	local function skyEmitter(props, count)
+		local base = {
+			Speed = NumberRange.new(0,0),
+			LightEmission = 1,
+			LightInfluence = 0,
+			LockedToPart = true,
+			Shape = Enum.ParticleEmitterShape.Sphere,
+			ShapeStyle = Enum.ParticleEmitterShapeStyle.Surface,
+		}
+		for k,v in pairs(props) do base[k] = v end
+		local e = mk("ParticleEmitter", base, dome)
+		e:Emit(count)
+		return e
+	end
+
+	-- nebula clouds (purple / blue / pink)
+	for _,n in ipairs({
+		{ Color3.fromRGB(150,60,255), Color3.fromRGB(90,40,220), 44 },
+		{ Color3.fromRGB(60,140,255), Color3.fromRGB(40,210,255), 36 },
+		{ Color3.fromRGB(255,70,190), Color3.fromRGB(190,50,255), 30 },
+	}) do
+		skyEmitter({
+			Texture = SMOKE,
+			Rate = n[3] / 90,
+			Lifetime = NumberRange.new(80,100),
+			Rotation = NumberRange.new(0,360),
+			RotSpeed = NumberRange.new(-2,2),
+			Size = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 130, 50),
+				NumberSequenceKeypoint.new(1, 130, 50),
+			}),
+			Transparency = fade(.84),
+			Color = ColorSequence.new(n[1], n[2]),
+		}, n[3])
+	end
+
+	-- twinkling stars (white / gold / ice blue)
+	for _,s in ipairs({
+		{ Color3.fromRGB(255,255,255), Color3.fromRGB(230,240,255), 600, 70 },
+		{ Color3.fromRGB(255,230,160), Color3.fromRGB(255,190,120), 220, 30 },
+		{ Color3.fromRGB(150,200,255), Color3.fromRGB(190,150,255), 260, 34 },
+	}) do
+		skyEmitter({
+			Texture = SPARK,
+			Rate = s[4],
+			Lifetime = NumberRange.new(7,13),
+			Rotation = NumberRange.new(0,360),
+			Size = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 0),
+				NumberSequenceKeypoint.new(.5, 7, 3),
+				NumberSequenceKeypoint.new(1, 0),
+			}),
+			Transparency = NumberSequence.new(0),
+			Color = ColorSequence.new(s[1], s[2]),
+		}, s[3])
+	end
+
+	-- two spiral galaxies drawn in the sky
+	local galaxies = {}
+	local function galaxy(dir, studs, colors)
+		local anchor = emitterPart("OBITO_GALAXY_CORE", Vector3.new(1,1,1))
+		local bb = mk("BillboardGui", {
+			Size = UDim2.new(studs,0,studs,0),
+			AlwaysOnTop = false,
+			LightInfluence = 0,
+			ResetOnSpawn = false,
+			Adornee = anchor,
+		}, anchor)
+
+		local layers = {}
+		for i,l in ipairs({
+			{1.00,.46,.93}, {.85,.36,.88}, {.68,.27,.84}, {.50,.19,.78}, {.30,.11,.62},
+		}) do
+			local f = circle(bb, l[1], l[2], colors[math.min(i, #colors)], l[3])
+			f.Rotation = -28
+			layers[#layers + 1] = { f = f, speed = .4 + i * .15, base = -28 }
+		end
+		for i,a in ipairs({ 0, 60, 120 }) do
+			local arm = circle(bb, .9, .07, colors[1]:Lerp(Color3.new(1,1,1), .35), .8)
+			arm.Rotation = a - 28
+			layers[#layers + 1] = { f = arm, speed = .7 + i * .1, base = a - 28 }
+		end
+		circle(bb, .12, .12, Color3.new(1,1,1), .15)
+		galaxies[#galaxies + 1] = { anchor = anchor, dir = dir.Unit, dist = 700, layers = layers }
+	end
+
+	galaxy(Vector3.new(-.55,.50,-.67), 520, {
+		Color3.fromRGB(110,60,255), Color3.fromRGB(150,80,255), Color3.fromRGB(255,120,220),
+		Color3.fromRGB(255,190,240), Color3.fromRGB(255,245,230),
+	})
+	galaxy(Vector3.new(.70,.30,.65), 240, {
+		Color3.fromRGB(60,140,255), Color3.fromRGB(70,200,255), Color3.fromRGB(150,230,255),
+		Color3.fromRGB(220,245,255), Color3.fromRGB(255,255,255),
+	})
+
+	-- shooting stars
+	local meteors = {}
+	local nextMeteor = os.clock() + 2
+
+	local function spawnMeteor()
+		local az = math.random() * math.pi * 2
+		local el = math.rad(math.random(30, 70))
+		local dirA = Vector3.new(math.cos(az) * math.cos(el), math.sin(el), math.sin(az) * math.cos(el))
+		local tangent = Vector3.new(-math.sin(az), 0, math.cos(az))
+		local p = mk("Part", {
+			Name = "OBITO_METEOR",
+			Anchored = true,
+			CanCollide = false,
+			CanTouch = false,
+			CanQuery = false,
+			Material = Enum.Material.Neon,
+			Color = Color3.fromRGB(255,240,210),
+			Shape = Enum.PartType.Ball,
+			Size = Vector3.new(3,3,3),
+		}, envFolder)
+		local a0 = mk("Attachment", { Position = Vector3.new(0,2.5,0) }, p)
+		local a1 = mk("Attachment", { Position = Vector3.new(0,-2.5,0) }, p)
+		mk("Trail", {
+			Attachment0 = a0,
+			Attachment1 = a1,
+			Lifetime = .9,
+			LightEmission = 1,
+			Color = ColorSequence.new(Color3.fromRGB(255,255,255), Color3.fromRGB(120,160,255)),
+			Transparency = NumberSequence.new(0, 1),
+			WidthScale = NumberSequence.new(1, 0),
+		}, p)
+		meteors[#meteors + 1] = {
+			p = p,
+			s = dirA * 420 - tangent * 170,
+			e = dirA * 420 + tangent * 170 + Vector3.new(0,-90,0),
+			t0 = os.clock(),
+			dur = 1.1,
+		}
+	end
+
+	return function(dt, t)
+		local cp = camPos()
+		dome.Position = cp
+
+		for _,g in ipairs(galaxies) do
+			g.anchor.Position = cp + g.dir * g.dist
+			for _,l in ipairs(g.layers) do
+				l.f.Rotation = l.base + t * l.speed
+			end
+		end
+
+		if t >= nextMeteor then
+			nextMeteor = t + 3 + math.random() * 4
+			spawnMeteor()
+		end
+
+		for i = #meteors, 1, -1 do
+			local m = meteors[i]
+			local a = (t - m.t0) / m.dur
+			if a >= 1 then
+				m.p:Destroy()
+				table.remove(meteors, i)
+			else
+				m.p.Position = cp + m.s:Lerp(m.e, a)
+			end
+		end
+	end
+end
+
+-- SUNSET -----------------------------------------------------------------------
+
+Modes.sunset = function()
+
+	stashSkyAtmos()
+
+	setLight{
+		ClockTime = 17.7,
+		Brightness = 2.2,
+		Ambient = Color3.fromRGB(170,110,90),
+		OutdoorAmbient = Color3.fromRGB(205,135,100),
+		FogStart = 80,
+		FogEnd = 1500,
+		FogColor = Color3.fromRGB(255,150,90),
+	}
+
+	mk("Sky", { Name = "OBITO_SUNSET_SKY", StarCount = 0, CelestialBodiesShown = true }, Lighting)
+
+	mk("Atmosphere", {
+		Name = "OBITO_SUNSET_ATMOSPHERE",
+		Density = .33, Offset = .3, Haze = 1.2, Glare = .8,
+		Color = Color3.fromRGB(255,165,105),
+		Decay = Color3.fromRGB(255,90,60),
+	}, Lighting)
+
+	mk("SunRaysEffect", { Name = "OBITO_SUNSET_RAYS", Intensity = .3, Spread = 1 }, Lighting)
+	mk("BloomEffect", { Name = "OBITO_SUNSET_BLOOM", Intensity = .35, Size = 28, Threshold = .9 }, Lighting)
+	mk("ColorCorrectionEffect", {
+		Name = "OBITO_SUNSET_TINT",
+		TintColor = Color3.fromRGB(255,225,200),
+		Saturation = .2, Contrast = .06,
+	}, Lighting)
+end
+
+-- SNOWFALL ---------------------------------------------------------------------
+
+Modes.snow = function()
+
+	stashSkyAtmos()
+
+	setLight{
+		ClockTime = 15,
+		Brightness = 1.3,
+		Ambient = Color3.fromRGB(150,160,180),
+		OutdoorAmbient = Color3.fromRGB(170,180,200),
+		FogStart = 20,
+		FogEnd = 420,
+		FogColor = Color3.fromRGB(205,215,230),
+	}
+
+	mk("Sky", { Name = "OBITO_SNOW_SKY", StarCount = 0, CelestialBodiesShown = false }, Lighting)
+
+	mk("Atmosphere", {
+		Name = "OBITO_SNOW_ATMOSPHERE",
+		Density = .38, Offset = 0, Haze = 1.6, Glare = 0,
+		Color = Color3.fromRGB(200,212,230),
+		Decay = Color3.fromRGB(160,175,205),
+	}, Lighting)
+
+	mk("ColorCorrectionEffect", {
+		Name = "OBITO_SNOW_TINT",
+		TintColor = Color3.fromRGB(225,238,255),
+		Saturation = -.1, Contrast = .05,
+	}, Lighting)
+
+	local field = emitterPart("OBITO_SNOW_FIELD", Vector3.new(110,1,110))
+	mk("ParticleEmitter", {
+		Texture = SMOKE,
+		Rate = 240,
+		Lifetime = NumberRange.new(6,8),
+		Speed = NumberRange.new(0,1),
+		Acceleration = Vector3.new(3,-9,1.5),
+		SpreadAngle = Vector2.new(15,15),
+		EmissionDirection = Enum.NormalId.Bottom,
+		LightEmission = .3,
+		LightInfluence = 0,
+		Size = NumberSequence.new(.3, .15),
+		Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 1),
+			NumberSequenceKeypoint.new(.1, .15),
+			NumberSequenceKeypoint.new(.9, .15),
+			NumberSequenceKeypoint.new(1, 1),
+		}),
+		Color = ColorSequence.new(Color3.new(1,1,1)),
+	}, field)
+
+	return function(dt, t)
+		local cp = camPos()
+		field.Position = cp + Vector3.new(0,45,0)
+	end
+end
+
+-- NEON NIGHT -------------------------------------------------------------------
+
+Modes.neon = function()
+
+	stashSkyAtmos()
+
+	setLight{
+		ClockTime = 0,
+		Brightness = .6,
+		Ambient = Color3.fromRGB(30,5,60),
+		OutdoorAmbient = Color3.fromRGB(40,10,80),
+		FogStart = 40,
+		FogEnd = 700,
+		FogColor = Color3.fromRGB(30,5,60),
+	}
+
+	mk("Sky", { Name = "OBITO_NEON_SKY", StarCount = 2500, CelestialBodiesShown = false }, Lighting)
+
+	local atmos = mk("Atmosphere", {
+		Name = "OBITO_NEON_ATMOSPHERE",
+		Density = .3, Offset = 0, Haze = 1.5, Glare = 0,
+		Color = Color3.fromRGB(150,40,220),
+		Decay = Color3.fromRGB(60,10,110),
+	}, Lighting)
+
+	local tint = mk("ColorCorrectionEffect", {
+		Name = "OBITO_NEON_TINT",
+		TintColor = Color3.fromRGB(255,120,230),
+		Saturation = .35, Contrast = .15,
+	}, Lighting)
+
+	mk("BloomEffect", { Name = "OBITO_NEON_BLOOM", Intensity = 1.1, Size = 34, Threshold = .8 }, Lighting)
+
+	local glow = highlightChar(Color3.fromRGB(0,230,255), .8, Color3.fromRGB(255,60,220), .2)
+
+	local magenta, cyan = Color3.fromRGB(255,60,210), Color3.fromRGB(40,225,255)
+
+	return function(dt, t)
+		local k = (math.sin(t * .8) + 1) / 2
+		local c = magenta:Lerp(cyan, k)
+		tint.TintColor = c:Lerp(Color3.new(1,1,1), .35)
+		atmos.Color = c:Lerp(Color3.fromRGB(80,20,140), .4)
+		if glow then
+			glow.FillColor = cyan:Lerp(magenta, k)
+			glow.OutlineColor = magenta:Lerp(cyan, k)
+		end
+	end
+end
+
+--==================================================
+-- MODE SWITCHING
+--==================================================
+
+local modeButtons = {
+	dark = { b = darkButton, label = "🌑 DARK WEATHER" },
+	moon = { b = moonButton, label = "🌕 RED MOON" },
+	peace = { b = peaceButton, label = "☮️ GOLDEN PEACE" },
+	rainbow = { b = rainbowButton, label = "🌈 RAINBOW" },
+	aurora = { b = auroraButton, label = "🌌 AURORA" },
+	galaxy = { b = galaxyButton, label = "🌠 GALAXY" },
+	sunset = { b = sunsetButton, label = "🌅 SUNSET" },
+	snow = { b = snowButton, label = "❄️ SNOWFALL" },
+	neon = { b = neonButton, label = "🌃 NEON NIGHT" },
+}
+
+local function refreshButtons()
+	for key,m in pairs(modeButtons) do
+		m.b.Text = m.label .. (activeKey == key and " [ON]" or " [OFF]")
+	end
+end
+
+local desired = nil   -- lighting values the active mode wants (re-applied if the game changes them)
+local mine = {}       -- Lighting objects the active mode created
+
+local function startMode(key)
+	stopMode()
+	desired = nil
+	mine = {}
+	activeKey = key
+
+	local ok, result = pcall(Modes[key])
+	if ok then
+		modeUpdate = result
+
+		desired = {}
+		for k in pairs(Original) do desired[k] = Lighting[k] end
+		for _,v in ipairs(Lighting:GetChildren()) do
+			if v.Name:sub(1,6) == "OBITO_" and v.Name ~= "OBITO_LIGHTNING_FLASH" then
+				mine[#mine + 1] = v
+			end
+		end
+	else
+		warn("[OBITO] mode failed: " .. tostring(result))
+		stopMode()
+		activeKey = nil
+	end
+
+	refreshButtons()
+end
+
+local function toggleMode(key)
+	if activeKey == key then
+		desired = nil
+		mine = {}
+		stopMode()
+		activeKey = nil
+		refreshButtons()
+	else
+		startMode(key)
+	end
+end
+
+for key,m in pairs(modeButtons) do
+	m.b.Activated:Connect(function()
+		toggleMode(key)
+	end)
+end
+
+-- keeper: games often reset ClockTime / Brightness / Sky every second,
+-- so while a mode is on we put our values and effects back immediately
+RunService.Heartbeat:Connect(function()
+	if not activeKey or not desired then return end
+
+	for k,v in pairs(desired) do
+		if Lighting[k] ~= v then
+			Lighting[k] = v
+		end
+	end
+
+	for _,v in ipairs(mine) do
+		if v.Parent ~= Lighting then
+			pcall(function() v.Parent = Lighting end)
+		end
+	end
+
+	for _,v in ipairs(Lighting:GetChildren()) do
+		if (v:IsA("Sky") or v:IsA("Atmosphere")) and v.Name:sub(1,6) ~= "OBITO_" then
+			if #stashed < 40 then
+				stashed[#stashed + 1] = v
+				v.Parent = nil
+			end
+		end
+	end
+end)
+
+-- one cheap loop drives every animated mode
+RunService.RenderStepped:Connect(function(dt)
+	local f = modeUpdate
+	if f then
+		local ok, err = pcall(f, dt, os.clock())
+		if not ok then
+			warn("[OBITO] mode update error: " .. tostring(err))
+			modeUpdate = nil
+		end
+	end
+end)
+
+--==================================================
+-- CHARACTER RESPAWN
+--==================================================
+
+player.CharacterAdded:Connect(function()
+
+	task.wait(1)
+
+	if activeKey then
+		startMode(activeKey)
+	end
+
+	if lightningOn then
+		createLightningSound()
+	end
+
+	if flagOn and flagName then
+		createFlag(flagName)
+	end
+end)
+
+--==================================================
+-- LOADED
+--==================================================
+
+print("====================================")
+print("       OBITO SPECIAL MODES")
+print("====================================")
+print("FLAG / LIGHTNING / DARK / RED MOON / PEACE")
+print("RAINBOW / AURORA / GALAXY / SUNSET / SNOW / NEON")
+print("====================================")
