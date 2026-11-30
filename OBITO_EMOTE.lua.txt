@@ -1,0 +1,543 @@
+--[[ OBITO EMOTE  -  local / executor script (R15 recommended)
+     Left side "AE" toggle -> emote wheel + list + speed control.
+     Emotes are pulled live from the Roblox catalog (up to 1500) + default emotes.
+     Search a name in the list box and press FIND IN CATALOG for anything missing. ]]
+
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local TS = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local HttpService = game:GetService("HttpService")
+local lp = Players.LocalPlayer
+
+-- ===== cleanup on re-execute =====
+if _G.OBITO_EMOTE_STOP then pcall(_G.OBITO_EMOTE_STOP) end
+local conns, stopLoad = {}, false
+
+local function guiParent()
+	local ok, g = pcall(function() return gethui and gethui() end)
+	if ok and g then return g end
+	return lp:WaitForChild("PlayerGui")
+end
+local PARENT = guiParent()
+pcall(function() local o = lp.PlayerGui:FindFirstChild("OBITO_EMOTE") if o then o:Destroy() end end)
+
+local C = {
+	bg = Color3.fromRGB(16, 12, 28), card = Color3.fromRGB(32, 25, 56),
+	a1 = Color3.fromRGB(190, 90, 255), a2 = Color3.fromRGB(255, 90, 200),
+	txt = Color3.fromRGB(240, 235, 255), dim = Color3.fromRGB(150, 140, 182),
+}
+
+local function mk(cls, props, parent)
+	local o = Instance.new(cls)
+	for k, v in pairs(props) do o[k] = v end
+	o.Parent = parent
+	return o
+end
+local function corner(o, r) return mk("UICorner", { CornerRadius = UDim.new(0, r) }, o) end
+local function stroke(o, col, th)
+	return mk("UIStroke", { Color = col, Thickness = th or 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, o)
+end
+local function btn(text, parent, size, pos, ts)
+	local b = mk("TextButton", {
+		Text = text, Size = size, Position = pos or UDim2.new(), BackgroundColor3 = C.card,
+		TextColor3 = C.txt, Font = Enum.Font.GothamBold, TextSize = ts or 12, BorderSizePixel = 0,
+		AutoButtonColor = true,
+	}, parent)
+	corner(b, 8) stroke(b, C.a1, 1)
+	return b
+end
+local function label(text, parent, size, pos, ts, col, align)
+	return mk("TextLabel", {
+		Text = text, Size = size, Position = pos, BackgroundTransparency = 1, TextColor3 = col or C.txt,
+		Font = Enum.Font.GothamBold, TextSize = ts or 12, TextXAlignment = align or Enum.TextXAlignment.Left,
+	}, parent)
+end
+
+-- ===== state =====
+local emotes, seen = {}, {}
+local slots = {}
+local speed, loopOn, stopOnMove = 1, false, true
+local curTracks = {}
+local filterText, page, PAGE = "", 1, 40
+local editMode, selSlot = false, nil
+local animCache = {}
+
+local function addEmote(name, id, kind)
+	local key = kind .. tostring(id)
+	if seen[key] then return false end
+	seen[key] = true
+	emotes[#emotes + 1] = { name = string.upper(tostring(name)), id = id, kind = kind }
+	return true
+end
+
+for _, d in ipairs({ { "DANCE 1", "dance" }, { "DANCE 2", "dance2" }, { "DANCE 3", "dance3" },
+	{ "WAVE", "wave" }, { "POINT", "point" }, { "CHEER", "cheer" }, { "LAUGH", "laugh" } }) do
+	addEmote(d[1], d[2], "default")
+end
+
+-- ===== file cache =====
+local CACHE, SLOTF = "OBITO_EMOTE_CACHE.json", "OBITO_EMOTE_SLOTS.json"
+local function canFile() return type(isfile) == "function" and type(readfile) == "function" and type(writefile) == "function" end
+local function saveCache()
+	if not canFile() then return end
+	pcall(function()
+		local t = {}
+		for _, e in ipairs(emotes) do if e.kind == "asset" then t[#t + 1] = { e.name, e.id } end end
+		writefile(CACHE, HttpService:JSONEncode(t))
+	end)
+end
+local function loadCache()
+	if not canFile() then return end
+	pcall(function()
+		if isfile(CACHE) then
+			for _, r in ipairs(HttpService:JSONDecode(readfile(CACHE))) do addEmote(r[1], r[2], "asset") end
+		end
+	end)
+end
+local function saveSlots()
+	if not canFile() then return end
+	pcall(function()
+		local t = {}
+		for i = 1, 8 do local e = slots[i] t[i] = e and { e.name, e.id, e.kind } or false end
+		writefile(SLOTF, HttpService:JSONEncode(t))
+	end)
+end
+local function loadSlots()
+	if not canFile() then return end
+	pcall(function()
+		if isfile(SLOTF) then
+			local t = HttpService:JSONDecode(readfile(SLOTF))
+			for i = 1, 8 do
+				local r = t[i]
+				if type(r) == "table" then slots[i] = { name = r[1], id = r[2], kind = r[3] } end
+			end
+		end
+	end)
+end
+
+loadCache()
+local defaults = { 1, 2, 3, 4, 5, 6, 7 }
+for i, idx in ipairs(defaults) do slots[i] = emotes[idx] end
+loadSlots()
+
+-- ===== GUI =====
+local sg = mk("ScreenGui", { Name = "OBITO_EMOTE", ResetOnSpawn = false, DisplayOrder = 999,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling, IgnoreGuiInset = true }, PARENT)
+
+local tog = mk("TextButton", { Name = "Toggle", Text = "AE", Size = UDim2.fromOffset(46, 46),
+	AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 8, 0.5, 0), BackgroundColor3 = C.a1,
+	TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.GothamBlack, TextSize = 18, BorderSizePixel = 0 }, sg)
+corner(tog, 23) stroke(tog, C.a2, 2)
+
+local panel = mk("Frame", { Name = "Panel", Size = UDim2.fromOffset(360, 414), AnchorPoint = Vector2.new(0, 0.5),
+	Position = UDim2.new(0, 64, 0.5, 0), BackgroundColor3 = C.bg, BorderSizePixel = 0, Visible = false }, sg)
+corner(panel, 14) stroke(panel, C.a1, 2)
+local pscale = mk("UIScale", {}, panel)
+local function fit()
+	local v = sg.AbsoluteSize
+	pscale.Scale = math.clamp(math.min(v.X / 760, v.Y / 470), 0.55, 1)
+end
+fit()
+table.insert(conns, sg:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit))
+
+local title = label("OBITO EMOTE", panel, UDim2.fromOffset(200, 26), UDim2.fromOffset(12, 8), 20)
+title.Font = Enum.Font.GothamBlack
+mk("UIGradient", { Color = ColorSequence.new(C.a1, C.a2) }, title)
+local countLbl = label("0 EMOTES", panel, UDim2.fromOffset(120, 16), UDim2.fromOffset(228, 13), 11, C.dim, Enum.TextXAlignment.Right)
+local status = label("Ready", panel, UDim2.fromOffset(336, 14), UDim2.fromOffset(12, 35), 10, C.dim)
+local function setStatus(t) status.Text = t end
+
+local tabW = btn("WHEEL", panel, UDim2.fromOffset(165, 28), UDim2.fromOffset(10, 53))
+local tabL = btn("LIST", panel, UDim2.fromOffset(165, 28), UDim2.fromOffset(185, 53))
+
+local wheelView = mk("Frame", { Size = UDim2.fromOffset(340, 212), Position = UDim2.fromOffset(10, 87), BackgroundTransparency = 1 }, panel)
+local listView = mk("Frame", { Size = UDim2.fromOffset(340, 212), Position = UDim2.fromOffset(10, 87), BackgroundTransparency = 1, Visible = false }, panel)
+
+local function showTab(w)
+	wheelView.Visible = w
+	listView.Visible = not w
+	tabW.BackgroundColor3 = w and C.a1 or C.card
+	tabL.BackgroundColor3 = (not w) and C.a1 or C.card
+end
+
+-- ===== animation / play =====
+local function getHum()
+	local c = lp.Character
+	return c and c:FindFirstChildOfClass("Humanoid")
+end
+local function stopCur()
+	for _, t in ipairs(curTracks) do pcall(function() t:Stop(0.15) end) end
+	curTracks = {}
+end
+local function applySpeed()
+	for _, t in ipairs(curTracks) do pcall(function() t:AdjustSpeed(speed) end) end
+end
+local function getAnimId(id)
+	if animCache[id] then return animCache[id] end
+	local ok, objs = pcall(function() return game:GetObjects("rbxassetid://" .. tostring(id)) end)
+	if ok and objs and objs[1] then
+		local o = objs[1]
+		local a = o:IsA("Animation") and o or o:FindFirstChildWhichIsA("Animation", true)
+		if a and a.AnimationId ~= "" then animCache[id] = a.AnimationId return a.AnimationId end
+	end
+	return nil
+end
+
+local function playEmote(e)
+	if not e then return end
+	local hum = getHum()
+	if not hum then setStatus("Character nahi mila") return end
+	stopCur()
+	if e.kind == "default" then
+		local animator = hum:FindFirstChildOfClass("Animator")
+		local before = {}
+		if animator then for _, t in ipairs(animator:GetPlayingAnimationTracks()) do before[t] = true end end
+		local ok = pcall(function() hum:PlayEmote(e.id) end)
+		if not ok then setStatus("Default emote chala nahi (R15 chahiye)") return end
+		task.delay(0.12, function()
+			if animator then
+				for _, t in ipairs(animator:GetPlayingAnimationTracks()) do
+					if not before[t] then curTracks[#curTracks + 1] = t end
+				end
+				applySpeed()
+			end
+		end)
+		setStatus("Playing: " .. e.name)
+	else
+		if hum.RigType == Enum.HumanoidRigType.R6 then setStatus("Ye emote R15 pe chalta hai") return end
+		setStatus("Loading " .. e.name .. " ...")
+		task.spawn(function()
+			local aid = getAnimId(e.id)
+			if not aid then setStatus("Emote load nahi hua: " .. e.name) return end
+			local hum2 = getHum()
+			if not hum2 then return end
+			local animator = hum2:FindFirstChildOfClass("Animator") or mk("Animator", {}, hum2)
+			local a = Instance.new("Animation")
+			a.AnimationId = aid
+			local ok, tr = pcall(function() return animator:LoadAnimation(a) end)
+			if not ok or not tr then setStatus("Animation load error") return end
+			stopCur()
+			tr.Priority = Enum.AnimationPriority.Action4
+			tr.Looped = loopOn
+			tr:Play(0.15)
+			tr:AdjustSpeed(speed)
+			curTracks = { tr }
+			setStatus("Playing: " .. e.name)
+		end)
+	end
+end
+
+-- ===== wheel =====
+local slotBtns = {}
+local function refreshSlots()
+	for i, b in ipairs(slotBtns) do
+		local e = slots[i]
+		b.Text = e and e.name or "EMPTY"
+		b.BackgroundColor3 = (selSlot == i) and C.a2 or C.card
+	end
+end
+local ring = mk("Frame", { Size = UDim2.fromOffset(210, 210), Position = UDim2.fromOffset(65, 1), BackgroundTransparency = 1 }, wheelView)
+local disc = mk("Frame", { Size = UDim2.fromOffset(168, 168), Position = UDim2.fromOffset(21, 21), BackgroundColor3 = Color3.fromRGB(24, 18, 44) }, ring)
+corner(disc, 84) stroke(disc, C.a1, 1)
+for i = 1, 8 do
+	local a = math.rad((i - 1) * 45)
+	local x, y = 105 + math.sin(a) * 78, 105 - math.cos(a) * 78
+	local b = btn("EMPTY", ring, UDim2.fromOffset(54, 54), UDim2.fromOffset(x - 27, y - 27), 9)
+	b.AnchorPoint = Vector2.new(0, 0)
+	b.TextWrapped = true
+	corner(b, 27)
+	slotBtns[i] = b
+	b.MouseButton1Click:Connect(function()
+		if editMode then
+			selSlot = i
+			refreshSlots()
+			setStatus("LIST se emote chun - slot " .. i .. " me lagega")
+			showTab(false)
+		else
+			playEmote(slots[i])
+		end
+	end)
+end
+local stopBtn = btn("STOP", ring, UDim2.fromOffset(60, 60), UDim2.fromOffset(75, 75), 13)
+corner(stopBtn, 30)
+stopBtn.MouseButton1Click:Connect(function() stopCur() pcall(function() local h = getHum() if h then h:ChangeState(Enum.HumanoidStateType.GettingUp) end end) setStatus("Stopped") end)
+local editBtn = btn("EDIT SLOTS", wheelView, UDim2.fromOffset(78, 22), UDim2.fromOffset(0, 0), 10)
+editBtn.MouseButton1Click:Connect(function()
+	editMode = not editMode
+	selSlot = nil
+	editBtn.Text = editMode and "EDITING" or "EDIT SLOTS"
+	editBtn.BackgroundColor3 = editMode and C.a2 or C.card
+	refreshSlots()
+	setStatus(editMode and "Ek slot dabao, phir LIST se emote chuno" or "Ready")
+end)
+
+-- ===== list =====
+local searchBox = mk("TextBox", { Text = "", PlaceholderText = "search emote name", Size = UDim2.fromOffset(200, 28),
+	BackgroundColor3 = C.card, TextColor3 = C.txt, PlaceholderColor3 = C.dim, Font = Enum.Font.Gotham, TextSize = 12,
+	ClearTextOnFocus = false, BorderSizePixel = 0 }, listView)
+corner(searchBox, 8) stroke(searchBox, C.a1, 1)
+local findBtn = btn("FIND IN CATALOG", listView, UDim2.fromOffset(134, 28), UDim2.fromOffset(206, 0), 10)
+local idBox = mk("TextBox", { Text = "", PlaceholderText = "emote asset id", Size = UDim2.fromOffset(200, 28),
+	Position = UDim2.fromOffset(0, 32), BackgroundColor3 = C.card, TextColor3 = C.txt, PlaceholderColor3 = C.dim,
+	Font = Enum.Font.Gotham, TextSize = 12, ClearTextOnFocus = false, BorderSizePixel = 0 }, listView)
+corner(idBox, 8) stroke(idBox, C.a1, 1)
+local addBtn = btn("ADD BY ID", listView, UDim2.fromOffset(134, 28), UDim2.fromOffset(206, 32), 10)
+local scroll = mk("ScrollingFrame", { Size = UDim2.fromOffset(340, 118), Position = UDim2.fromOffset(0, 66),
+	BackgroundColor3 = Color3.fromRGB(22, 17, 40), BorderSizePixel = 0, ScrollBarThickness = 4,
+	CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarImageColor3 = C.a1 }, listView)
+corner(scroll, 8)
+mk("UIListLayout", { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder }, scroll)
+mk("UIPadding", { PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 8), PaddingTop = UDim.new(0, 4) }, scroll)
+local prevB = btn("<", listView, UDim2.fromOffset(60, 22), UDim2.fromOffset(0, 189), 12)
+local nextB = btn(">", listView, UDim2.fromOffset(60, 22), UDim2.fromOffset(280, 189), 12)
+local pageLbl = label("1/1", listView, UDim2.fromOffset(160, 22), UDim2.fromOffset(90, 189), 11, C.dim, Enum.TextXAlignment.Center)
+
+local function filtered()
+	local q, out = string.lower(filterText), {}
+	for _, e in ipairs(emotes) do
+		if q == "" or string.find(string.lower(e.name), q, 1, true) then out[#out + 1] = e end
+	end
+	return out
+end
+
+local function chooseEmote(e)
+	if editMode and selSlot then
+		slots[selSlot] = e
+		saveSlots()
+		editMode, selSlot = false, nil
+		editBtn.Text, editBtn.BackgroundColor3 = "EDIT SLOTS", C.card
+		refreshSlots()
+		showTab(true)
+		setStatus("Slot me set: " .. e.name)
+	else
+		playEmote(e)
+	end
+end
+
+local function renderList()
+	for _, c in ipairs(scroll:GetChildren()) do if c:IsA("TextButton") then c:Destroy() end end
+	local f = filtered()
+	local pages = math.max(1, math.ceil(#f / PAGE))
+	page = math.clamp(page, 1, pages)
+	for i = (page - 1) * PAGE + 1, math.min(#f, page * PAGE) do
+		local e = f[i]
+		local b = mk("TextButton", { Text = e.name, Size = UDim2.new(1, 0, 0, 26), BackgroundColor3 = C.card,
+			TextColor3 = C.txt, Font = Enum.Font.GothamMedium, TextSize = 11, TextTruncate = Enum.TextTruncate.AtEnd,
+			TextXAlignment = Enum.TextXAlignment.Left, BorderSizePixel = 0, LayoutOrder = i }, scroll)
+		corner(b, 6)
+		mk("UIPadding", { PaddingLeft = UDim.new(0, 8) }, b)
+		b.MouseButton1Click:Connect(function() chooseEmote(e) end)
+	end
+	pageLbl.Text = page .. "/" .. pages .. "   (" .. #f .. " match)"
+	countLbl.Text = #emotes .. " EMOTES"
+end
+
+searchBox:GetPropertyChangedSignal("Text"):Connect(function() filterText = searchBox.Text page = 1 renderList() end)
+prevB.MouseButton1Click:Connect(function() page = page - 1 renderList() end)
+nextB.MouseButton1Click:Connect(function() page = page + 1 renderList() end)
+addBtn.MouseButton1Click:Connect(function()
+	local id = tonumber(string.match(idBox.Text, "%d+"))
+	if not id then setStatus("Sahi emote id daalo") return end
+	addEmote("ID " .. id, id, "asset")
+	saveCache()
+	filterText, searchBox.Text = "ID " .. id, "ID " .. id
+	renderList()
+	setStatus("Added: ID " .. id)
+end)
+
+-- ===== speed / toggles =====
+local speedLbl = label("SPEED 1.00x", panel, UDim2.fromOffset(200, 16), UDim2.fromOffset(12, 304), 11)
+local bar = mk("Frame", { Size = UDim2.fromOffset(336, 12), Position = UDim2.fromOffset(12, 324), BackgroundColor3 = C.card, BorderSizePixel = 0 }, panel)
+corner(bar, 6)
+local fill = mk("Frame", { Size = UDim2.new(0.3, 0, 1, 0), BackgroundColor3 = C.a1, BorderSizePixel = 0 }, bar)
+corner(fill, 6)
+local knob = mk("Frame", { Size = UDim2.fromOffset(18, 18), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.3, 0, 0.5, 0),
+	BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0 }, bar)
+corner(knob, 9) stroke(knob, C.a2, 2)
+local SMIN, SMAX = 0.1, 25
+local function setSpeed(v)
+	speed = math.clamp(v, SMIN, SMAX)
+	local t = math.log(speed / SMIN) / math.log(SMAX / SMIN)
+	fill.Size = UDim2.new(t, 0, 1, 0)
+	knob.Position = UDim2.new(t, 0, 0.5, 0)
+	speedLbl.Text = string.format("SPEED %.2fx", speed)
+	applySpeed()
+end
+local dragging = false
+local function fromInput(pos)
+	local t = math.clamp((pos.X - bar.AbsolutePosition.X) / math.max(bar.AbsoluteSize.X, 1), 0, 1)
+	setSpeed(SMIN * (SMAX / SMIN) ^ t)
+end
+bar.InputBegan:Connect(function(i)
+	if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+		dragging = true fromInput(i.Position)
+	end
+end)
+table.insert(conns, UIS.InputChanged:Connect(function(i)
+	if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+		fromInput(i.Position)
+	end
+end))
+table.insert(conns, UIS.InputEnded:Connect(function(i)
+	if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging = false end
+end))
+
+local presets = { 0.5, 1, 2, 5, 10, 25 }
+for i, v in ipairs(presets) do
+	local b = btn(v .. "x", panel, UDim2.fromOffset(52, 24), UDim2.fromOffset(12 + (i - 1) * 56, 344), 11)
+	b.MouseButton1Click:Connect(function() setSpeed(v) end)
+end
+
+local loopB = btn("LOOP: OFF", panel, UDim2.fromOffset(108, 26), UDim2.fromOffset(12, 378), 10)
+local moveB = btn("STOP ON MOVE: ON", panel, UDim2.fromOffset(118, 26), UDim2.fromOffset(128, 378), 9)
+local stopAll = btn("STOP EMOTE", panel, UDim2.fromOffset(94, 26), UDim2.fromOffset(254, 378), 10)
+loopB.MouseButton1Click:Connect(function()
+	loopOn = not loopOn
+	loopB.Text = "LOOP: " .. (loopOn and "ON" or "OFF")
+	for _, t in ipairs(curTracks) do pcall(function() t.Looped = loopOn end) end
+end)
+moveB.MouseButton1Click:Connect(function()
+	stopOnMove = not stopOnMove
+	moveB.Text = "STOP ON MOVE: " .. (stopOnMove and "ON" or "OFF")
+end)
+stopAll.MouseButton1Click:Connect(function() stopCur() setStatus("Stopped") end)
+
+table.insert(conns, RunService.Heartbeat:Connect(function()
+	if stopOnMove and #curTracks > 0 then
+		local h = getHum()
+		if h and h.MoveDirection.Magnitude > 0.1 then stopCur() end
+	end
+end))
+table.insert(conns, lp.CharacterAdded:Connect(function() curTracks = {} end))
+
+-- ===== open / close =====
+local open = false
+tog.MouseButton1Click:Connect(function()
+	open = not open
+	panel.Visible = open
+	tog.BackgroundColor3 = open and C.a2 or C.a1
+end)
+tabW.MouseButton1Click:Connect(function() showTab(true) end)
+tabL.MouseButton1Click:Connect(function() showTab(false) renderList() end)
+
+-- ===== catalog loader =====
+local function httpGet(url)
+	local req = request or http_request or (syn and syn.request)
+	if req then
+		local ok, r = pcall(req, { Url = url, Method = "GET" })
+		if ok and r then
+			if r.StatusCode == 200 then return r.Body end
+			return nil, r.StatusCode
+		end
+	end
+	local ok, body = pcall(function() return game:HttpGet(url) end)
+	if ok then return body end
+	return nil
+end
+local HOSTS = { "catalog.roblox.com", "catalog.roproxy.com" }
+local host
+local function jget(path)
+	for _, h in ipairs(host and { host } or HOSTS) do
+		local body, code = httpGet("https://" .. h .. path)
+		if body then
+			local ok, d = pcall(function() return HttpService:JSONDecode(body) end)
+			if ok and type(d) == "table" then host = h return d end
+		elseif code == 429 then
+			return nil, 429
+		end
+	end
+	return nil
+end
+local BASES = { "Category=12&Subcategory=39", "Category=AvatarAnimations&Subcategory=EmoteAnimations" }
+local base
+local function pickBase()
+	for _, b in ipairs(BASES) do
+		local d = jget("/v1/search/items/details?" .. b .. "&Limit=30")
+		if d and d.data and #d.data > 0 then base = b return true end
+	end
+	return false
+end
+
+local CAP = 1500
+local function crawl(query, cap)
+	local cursor, added = "", 0
+	for _ = 1, 60 do
+		if stopLoad then break end
+		local path = "/v1/search/items/details?" .. query .. "&Limit=30" .. (cursor ~= "" and ("&Cursor=" .. cursor) or "")
+		local d, code
+		for _ = 1, 3 do
+			d, code = jget(path)
+			if d or code ~= 429 then break end
+			task.wait(3)
+		end
+		if not d then break end
+		for _, it in ipairs(d.data or {}) do
+			if it.id and (it.assetType == nil or it.assetType == 61) then
+				if addEmote(it.name or ("ID " .. it.id), it.id, "asset") then added = added + 1 end
+			end
+		end
+		cursor = d.nextPageCursor
+		countLbl.Text = #emotes .. " EMOTES"
+		if not cursor or #emotes >= cap then break end
+		task.wait(0.4)
+	end
+	return added
+end
+
+findBtn.MouseButton1Click:Connect(function()
+	local kw = searchBox.Text
+	if kw == "" then setStatus("Pehle search box me naam likho") return end
+	setStatus("Catalog me dhundh raha: " .. kw)
+	task.spawn(function()
+		if not base and not pickBase() then setStatus("Catalog access nahi mila (executor HTTP). ADD BY ID use karo") return end
+		local n = crawl(base .. "&Keyword=" .. HttpService:UrlEncode(kw), #emotes + 120)
+		saveCache()
+		renderList()
+		setStatus(n > 0 and (n .. " naye emote mile") or "Kuch naya nahi mila")
+	end)
+end)
+
+showTab(true)
+setSpeed(1)
+refreshSlots()
+renderList()
+
+task.spawn(function()
+	if #emotes < 1400 then
+		setStatus("Emotes load ho rahe...")
+		if not pickBase() then
+			setStatus("Catalog load nahi hua. Default emotes + ADD BY ID chalenge")
+			return
+		end
+		for _, s in ipairs({ 0, 1, 2, 3, 4, 5 }) do
+			if stopLoad or #emotes >= CAP then break end
+			crawl(base .. "&SortType=" .. s, CAP)
+			saveCache()
+		end
+		for _, kw in ipairs({ "shake", "tang" }) do
+			if stopLoad then break end
+			crawl(base .. "&Keyword=" .. kw, #emotes + 60)
+		end
+		saveCache()
+	end
+	-- fill empty slots with first catalog emotes
+	local j = 8
+	for i = 1, 8 do
+		if not slots[i] then
+			while emotes[j] and emotes[j].kind ~= "asset" do j = j + 1 end
+			slots[i] = emotes[j]
+			j = j + 1
+		end
+	end
+	refreshSlots()
+	renderList()
+	setStatus("Ready - " .. #emotes .. " emotes")
+end)
+
+_G.OBITO_EMOTE_STOP = function()
+	stopLoad = true
+	for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+	pcall(function() stopCur() end)
+	pcall(function() sg:Destroy() end)
+end
