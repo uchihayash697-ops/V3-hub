@@ -3063,14 +3063,14 @@ btn("TELEPORTER V2 👾", P11, function() loadstring(game:HttpGet("https://paste
 -- P7 : DJ SYSTEM
 --==================================================
 
-btn("🎵 DJ PLAYER",P7,function()
+btn()("🎵 DJ PLAYER",P7,function()
 	loadstring(game:HttpGet("https://raw.githubusercontent.com/uchihayash697-ops/V3-hub/refs/heads/main/Obito_Music_System.lua.txt"))() end)
 
 
 btn("OBITO BANG(JERK💦)",P6, function()
 loadstring(game:HttpGet("https://gist.githubusercontent.com/uchihayash697-ops/fa9d3f67a0016e09a984b43809d792bf/raw/ce8325ce1dc838a5d371db3bbee9ffa83315c460/gistfile1.txt"))()end)
 
-btn("STICKY +0 DELAY BANG",P6, function() 		
+btn()("STICKY +0 DELAY BANG",P6, function() 		
 loadstring(game:HttpGet("https://gist.githubusercontent.com/uchihayash697-ops/5ae338a2a39d09972ba19a9c5baf5fc8/raw/d542e82ee756dfcd77ae96b5e98cedc6f05a1482/gistfile1.txt"))()end)
 
 
