@@ -8331,7 +8331,7 @@ do
 	local okF, errF = pcall(function()
 		local HSF = game:GetService("HttpService")
 		local canFileF = type(isfile) == "function" and type(readfile) == "function" and type(writefile) == "function"
-		local FOLLOW_FILE = "AAYAN_HUB_V3_FOLLOW_SEEN.json"
+		local FOLLOW_FILE = "OBITO_HUB_V3_FOLLOW_SEEN.json"
 
 		local function readSeen()
 			if not canFileF then return {} end
@@ -8393,11 +8393,11 @@ end
 
 -- ======================================================================
 -- 🚫 BAN CHECK: global now — every device asks the Cloudflare Worker
--- whether AAYAN_ZZZZ has /ban'd this userId. If so, block the hub itself
+-- whether LORD_OBITOO7 has /ban'd this userId. If so, block the hub itself
 -- and stop here. This does NOT kick the player from the Roblox
 -- game/server, only closes the hub for them.
 -- ======================================================================
-local AAYAN_IS_BANNED = false
+local OBITO_IS_BANNED = false
 do
 	local okB, errB = pcall(function()
 		local HSB = game:GetService("HttpService")
@@ -8410,14 +8410,14 @@ do
 		if ok and res and res.StatusCode == 200 then
 			local ok2, d = pcall(function() return HSB:JSONDecode(res.Body) end)
 			if ok2 and type(d) == "table" and d.banned == true then
-				AAYAN_IS_BANNED = true
+				OBIO_IS_BANNED = true
 			end
 		end
 	end)
 	if not okB then warn("[RYUK BAN CHECK] " .. tostring(errB)) end
 end
 
-if AAYAN_IS_BANNED then
+if OBITO_IS_BANNED then
 	local banScreen = Instance.new("Frame", sg)
 	banScreen.Size = UDim2.new(1, 0, 1, 0)
 	banScreen.BackgroundColor3 = Color3.new(0, 0, 0)
@@ -8429,14 +8429,14 @@ if AAYAN_IS_BANNED then
 	banTxt.Position = UDim2.new(0.5, 0, 0.5, 0)
 	banTxt.Size = UDim2.new(0.8, 0, 0, 60)
 	banTxt.BackgroundTransparency = 1
-	banTxt.Text = "YOU GET BANNED BY RYUK"
+	banTxt.Text = "YOU GET BANNED BY OBITO"
 	banTxt.TextColor3 = Color3.fromRGB(255, 70, 70)
 	banTxt.Font = Enum.Font.GothamBlack
 	banTxt.TextScaled = true
 	banTxt.ZIndex = 1000
 -- apply the theme to everything once, then open the main window (skipped
 -- here if the rate-gate above is still waiting on the player)
-elseif AAYAN_HAS_RATED_YET then
+elseif OBITO_HAS_RATED_YET then
 	applyAll()
 	setMain(true)
 end
